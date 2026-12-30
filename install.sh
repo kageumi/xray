@@ -35,31 +35,20 @@ usage() {
   cat <<'EOF'
 用法: bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) [选项]
 
-默认配置:
-  安装目录: /root/xray (必须使用 root 运行)
-  协议组合: VLESS + TCP + REALITY + xtls-rprx-vision
-  端口:     443
-  UUID:     自动生成
-  SNI:      itunes.apple.com
-  Dest:     <SNI>:443
-  FP:       chrome
-  ShortId:  自动生成 16 位十六进制
-
 选项:
-  -p, --port <PORT>       监听端口，范围 1-65535 (默认: 443)
-  -u, --uuid <UUID>       自定义 UUID (默认: 自动生成)
-  -s, --sni <DOMAIN>      REALITY serverNames (默认: itunes.apple.com)
-  -d, --dest <HOST:PORT>  REALITY 回落目标 (默认: <SNI>:443)
-  -f, --fp <FP>           客户端 uTLS 指纹 (默认: chrome)
-                          可选: chrome, firefox, safari, ios, android, edge, 360, qq, random, randomized
-      --short-id <HEX>    自定义 ShortId，1-16 位偶数长度十六进制 (默认: 自动生成)
-      --ip <IP>           指定分享链接中的服务器 IP/域名 (默认: 自动探测)
-      --tag <NAME>        分享链接备注名称 (默认: xray-reality)
-      --allow-bt          允许 BitTorrent 流量 (默认: 阻断 BT)
-      --bbr               开启 Linux 内核 BBR 加速 (默认: 不修改系统内核参数)
-      --info              查看已安装的节点信息与 vless:// 链接
-      --uninstall         卸载 Xray 并清理 /root/xray 与 systemd 服务
-  -h, --help              显示此帮助信息
+  -p, --port <PORT>       监听端口 (默认: 443)
+  -u, --uuid <UUID>       节点 UUID (默认: 自动生成)
+  -s, --sni <DOMAIN>      REALITY SNI (默认: itunes.apple.com)
+  -d, --dest <HOST:PORT>  回落目标 (默认: <SNI>:443)
+  -f, --fp <FP>           uTLS 指纹 (默认: chrome)
+      --short-id <HEX>    ShortId，1-16 位偶数十六进制 (默认: 自动生成)
+      --ip <IP>           服务器地址 (默认: 自动探测)
+      --tag <NAME>        节点备注 (默认: xray-reality)
+      --allow-bt          允许 BT 流量
+      --bbr               开启 BBR
+      --info              查看节点信息
+      --uninstall         卸载
+  -h, --help              显示帮助
 EOF
 }
 
@@ -286,30 +275,30 @@ parse_args() {
       --info) ACTION="info"; shift ;;
       --uninstall) ACTION="uninstall"; shift ;;
       -h|--help) ACTION="help"; shift ;;
-      *) log_error "未知参数: $1 (使用 --help 查看帮助)"; return 1 ;;
+      *) log_error "未知参数: $1"; return 1 ;;
     esac
   done
 
   [[ "$ACTION" == "install" ]] || return 0
   [[ -n "$DEST" ]] || DEST="${SNI}:443"
 
-  validate_port "$PORT" || { log_error "无效端口: ${PORT} (须为 1-65535 的整数)"; return 1; }
+  validate_port "$PORT" || { log_error "无效端口: ${PORT}"; return 1; }
   PORT="$((10#$PORT))"
   [[ -z "$UUID" ]] || validate_uuid "$UUID" || { log_error "无效 UUID: ${UUID}"; return 1; }
-  validate_sni "$SNI" || { log_error "无效 SNI 域名: ${SNI}"; return 1; }
-  validate_dest "$DEST" || { log_error "无效 dest 地址: ${DEST} (格式须为 host:port)"; return 1; }
-  validate_fp "$FP" || { log_error "无效 uTLS 指纹: ${FP}"; return 1; }
-  [[ -z "$SHORT_ID" ]] || validate_short_id "$SHORT_ID" || { log_error "无效 short-id: ${SHORT_ID} (须为 1-16 位偶数长度十六进制)"; return 1; }
-  [[ -z "$SERVER_IP" ]] || validate_ip "$SERVER_IP" || { log_error "无效服务器地址: ${SERVER_IP}"; return 1; }
+  validate_sni "$SNI" || { log_error "无效 SNI: ${SNI}"; return 1; }
+  validate_dest "$DEST" || { log_error "无效 dest: ${DEST}"; return 1; }
+  validate_fp "$FP" || { log_error "无效 fp: ${FP}"; return 1; }
+  [[ -z "$SHORT_ID" ]] || validate_short_id "$SHORT_ID" || { log_error "无效 short-id: ${SHORT_ID}"; return 1; }
+  [[ -z "$SERVER_IP" ]] || validate_ip "$SERVER_IP" || { log_error "无效地址: ${SERVER_IP}"; return 1; }
 }
 
 check_root() {
-  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "请使用 root 用户运行此脚本（例如先执行 sudo -i 后再执行）"
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
 }
 
 check_os_and_systemd() {
-  [[ "$(uname -s)" == "Linux" ]] || die "此安装脚本仅支持 Linux 系统"
-  command -v systemctl >/dev/null 2>&1 || die "未检测到 systemd (systemctl)，无法托管 Xray 服务"
+  [[ "$(uname -s)" == "Linux" ]] || die "仅支持 Linux"
+  command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl"
 }
 
 install_dependencies() {
@@ -320,7 +309,7 @@ install_dependencies() {
   command -v ss >/dev/null 2>&1 || missing+=("iproute2")
   [[ ${#missing[@]} -gt 0 ]] || return 0
 
-  log_info "安装必要依赖: ${missing[*]}"
+  log_info "安装依赖: ${missing[*]}"
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -y
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
@@ -335,7 +324,7 @@ install_dependencies() {
   elif command -v zypper >/dev/null 2>&1; then
     zypper --non-interactive install "${missing[@]}"
   else
-    die "无法识别包管理器，请手动安装: ${missing[*]}"
+    die "未找到可用包管理器，请手动安装: ${missing[*]}"
   fi
 }
 
@@ -344,7 +333,7 @@ check_port_available() {
   lines="$(ss -tlnp 2>/dev/null | awk -v p=":${PORT}" '$4 ~ (p "$")' || true)"
   [[ -n "$lines" ]] || return 0
   if printf '%s\n' "$lines" | grep -vq '"xray"'; then
-    log_error "端口 ${PORT} 已被其他进程占用:"
+    log_error "端口 ${PORT} 已被占用:"
     printf '%s\n' "$lines" >&2
     exit 1
   fi
@@ -352,34 +341,34 @@ check_port_available() {
 
 download_and_install_xray() {
   local arch_zip base_url zip_name dgst_name tmp_dir expected_sha actual_sha
-  arch_zip="$(detect_arch)" || die "不支持的 CPU 架构: $(uname -m)"
+  arch_zip="$(detect_arch)" || die "不支持的架构: $(uname -m)"
   base_url="https://github.com/XTLS/Xray-core/releases/latest/download"
   zip_name="Xray-linux-${arch_zip}.zip"
   dgst_name="${zip_name}.dgst"
   tmp_dir="$(mktemp -d)"
   trap "rm -rf '$tmp_dir'" EXIT
 
-  log_info "下载 Xray-core (${zip_name})..."
+  log_info "下载 ${zip_name}"
   curl -fL --retry 3 --connect-timeout 15 -o "${tmp_dir}/${zip_name}" "${base_url}/${zip_name}"
   curl -fL --retry 3 --connect-timeout 15 -o "${tmp_dir}/${dgst_name}" "${base_url}/${dgst_name}"
 
-  log_info "校验 SHA256 完整性..."
+  log_info "校验 SHA256"
   expected_sha="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${tmp_dir}/${dgst_name}" | tr -d '[:space:]')"
-  [[ -n "$expected_sha" ]] || die "无法从 ${dgst_name} 解析 SHA2-256 校验值"
+  [[ -n "$expected_sha" ]] || die "解析校验文件失败: ${dgst_name}"
 
   if command -v sha256sum >/dev/null 2>&1; then
     actual_sha="$(sha256sum "${tmp_dir}/${zip_name}" | awk '{print $1}')"
   elif command -v openssl >/dev/null 2>&1; then
     actual_sha="$(openssl dgst -sha256 "${tmp_dir}/${zip_name}" | awk '{print $NF}')"
   else
-    die "缺少 sha256sum 或 openssl，无法校验安装包"
+    die "缺少 sha256sum 或 openssl"
   fi
-  [[ "$expected_sha" == "$actual_sha" ]] || die "SHA256 校验失败 (期望: ${expected_sha}, 实际: ${actual_sha})"
+  [[ "$expected_sha" == "$actual_sha" ]] || die "SHA256 校验失败"
 
   unzip -q -o "${tmp_dir}/${zip_name}" xray geoip.dat geosite.dat -d "${tmp_dir}/extract"
 
   if systemctl is-active --quiet xray 2>/dev/null; then
-    log_info "停止正在运行的 xray 服务..."
+    log_info "停止现有 xray 服务"
     systemctl stop xray
   fi
 
@@ -391,7 +380,7 @@ download_and_install_xray() {
 
   rm -rf "$tmp_dir"
   trap - EXIT
-  log_info "Xray-core 已安装至 ${INSTALL_DIR} ($("$XRAY_BIN" version | head -n 1))"
+  log_info "已安装至 ${INSTALL_DIR} ($("$XRAY_BIN" version | head -n 1))"
 }
 
 write_config_and_verify() {
@@ -399,17 +388,17 @@ write_config_and_verify() {
   tmp_cfg="$(mktemp "${INSTALL_DIR}/.config.XXXXXX.json")"
   render_config_json "$PORT" "$UUID" "$DEST" "$SNI" "$PRIVATE_KEY" "$SHORT_ID" "$ALLOW_BT" > "$tmp_cfg"
   chmod 600 "$tmp_cfg"
-  log_info "校验 Xray 配置..."
+  log_info "测试配置"
   if ! XRAY_LOCATION_ASSET="$INSTALL_DIR" "$XRAY_BIN" run -test -config "$tmp_cfg"; then
     rm -f "$tmp_cfg"
-    die "Xray 配置校验失败"
+    die "配置校验失败"
   fi
   mv -f "$tmp_cfg" "$CONFIG_FILE"
   chmod 600 "$CONFIG_FILE"
 }
 
 write_systemd_service() {
-  log_info "写入 systemd 服务: ${SERVICE_FILE}"
+  log_info "配置服务 ${SERVICE_FILE}"
   cat > "$SERVICE_FILE" <<EOF
 [Unit]
 Description=Xray Service (VLESS TCP REALITY Vision)
@@ -437,7 +426,7 @@ EOF
   systemctl enable --now xray
   sleep 1
   if ! systemctl is-active --quiet xray; then
-    log_error "Xray 启动失败，最近日志如下:"
+    log_error "xray 启动失败:"
     journalctl -u xray -n 20 --no-pager >&2 || true
     exit 1
   fi
@@ -445,10 +434,10 @@ EOF
 
 configure_firewall() {
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; then
-    log_info "检测到 ufw 已启用，放行端口 ${PORT}/tcp"
+    log_info "ufw 放行 ${PORT}/tcp"
     ufw allow "${PORT}/tcp" >/dev/null
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    log_info "检测到 firewalld 已启用，放行端口 ${PORT}/tcp"
+    log_info "firewalld 放行 ${PORT}/tcp"
     firewall-cmd --permanent --add-port="${PORT}/tcp" >/dev/null
     firewall-cmd --reload >/dev/null
   fi
@@ -456,9 +445,9 @@ configure_firewall() {
 
 configure_bbr() {
   [[ "$ENABLE_BBR" -eq 1 ]] || return 0
-  log_info "开启内核 BBR 拥塞控制..."
+  log_info "开启 BBR"
   printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > "$BBR_SYSCTL_FILE"
-  sysctl --system >/dev/null 2>&1 || sysctl -p "$BBR_SYSCTL_FILE" >/dev/null 2>&1 || log_warn "应用 BBR sysctl 参数失败，请检查内核版本"
+  sysctl --system >/dev/null 2>&1 || sysctl -p "$BBR_SYSCTL_FILE" >/dev/null 2>&1 || log_warn "BBR 参数生效失败"
 }
 
 detect_public_ip() {
@@ -471,41 +460,34 @@ detect_public_ip() {
 
 save_and_print_info() {
   cat > "$INFO_FILE" <<EOF
-================ Xray REALITY 节点信息 ================
-安装目录: ${INSTALL_DIR}
-配置文件: ${CONFIG_FILE}
-协议:     VLESS + TCP + REALITY + Vision
-地址:     ${SERVER_IP}
-端口:     ${PORT}
-UUID:     ${UUID}
-Flow:     xtls-rprx-vision
-SNI:      ${SNI}
-Dest:     ${DEST}
-FP:       ${FP}
-ShortId:  ${SHORT_ID}
+地址:      ${SERVER_IP}
+端口:      ${PORT}
+UUID:      ${UUID}
+Flow:      xtls-rprx-vision
+SNI:       ${SNI}
+Dest:      ${DEST}
+FP:        ${FP}
+ShortId:   ${SHORT_ID}
 PublicKey: ${PUBLIC_KEY}
-阻断 BT:  $([[ "$ALLOW_BT" -eq 0 ]] && echo "是" || echo "否")
 
-分享链接 (vless://):
 $1
-=======================================================
 EOF
   chmod 600 "$INFO_FILE"
   printf '\n'
   cat "$INFO_FILE"
   printf '\n'
-  log_info "节点信息已保存至 ${INFO_FILE} (权限 600)"
+  log_info "已保存至 ${INFO_FILE}"
 }
 
 show_info() {
   check_root
-  [[ -f "$INFO_FILE" ]] || die "未找到节点信息文件: ${INFO_FILE} (请先运行安装)"
+  [[ -f "$INFO_FILE" ]] || die "未找到 ${INFO_FILE}"
   cat "$INFO_FILE"
 }
 
 uninstall_xray() {
   check_root
-  log_info "正在卸载 Xray..."
+  log_info "卸载 xray"
   if command -v systemctl >/dev/null 2>&1; then
     systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
     systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
@@ -519,7 +501,7 @@ uninstall_xray() {
     command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
   fi
   [[ -d "$INSTALL_DIR" ]] && rm -rf "$INSTALL_DIR"
-  log_info "卸载完成，已清理 ${INSTALL_DIR} 与 ${SERVICE_FILE}"
+  log_info "已卸载"
 }
 
 main() {
@@ -541,11 +523,11 @@ main() {
 
   local x25519_out
   x25519_out="$("$XRAY_BIN" x25519)"
-  parse_x25519_output "$x25519_out" || die "无法解析 xray x25519 输出: ${x25519_out}"
+  parse_x25519_output "$x25519_out" || die "解析 x25519 密钥失败"
 
   if [[ -z "$SERVER_IP" ]]; then
     SERVER_IP="$(detect_public_ip)"
-    [[ -n "$SERVER_IP" ]] || die "自动探测公网 IP 失败，请使用 --ip <IP> 手动指定"
+    [[ -n "$SERVER_IP" ]] || die "获取公网 IP 失败，请通过 --ip 指定"
   fi
 
   write_config_and_verify
