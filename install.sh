@@ -7,7 +7,6 @@ CFG="${DIR}/config.json"
 SVC="${DIR}/xray.service"
 SVC_LINK="/etc/systemd/system/xray.service"
 TMP="${DIR}/tmp"
-trap 'rm -rf "$TMP"' EXIT
 
 PORT=443
 UUID=""
@@ -48,23 +47,41 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$PORT" =~ ^[0-9]+$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die "无效端口: ${PORT}"
-PORT=$((10#$PORT))
-[[ -z "$UUID" ]] || [[ "$UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || die "无效 UUID: ${UUID}"
-[[ "$SNI" =~ ^[A-Za-z0-9.-]+$ ]] || die "无效 SNI: ${SNI}"
-case "$FP" in
-  chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) ;;
-  *) die "无效 fp: ${FP}" ;;
-esac
+if [[ "$ACTION" == "install" || "$ACTION" == "info" ]]; then
+  case "$FP" in
+    chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) ;;
+    *) die "无效 fp: ${FP}" ;;
+  esac
+fi
+
+if [[ "$ACTION" == "install" ]]; then
+  [[ "$PORT" =~ ^[0-9]+$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die "无效端口: ${PORT}"
+  PORT=$((10#$PORT))
+  [[ -z "$UUID" ]] || [[ "$UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || die "无效 UUID: ${UUID}"
+  [[ "$SNI" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "无效 SNI: ${SNI}"
+fi
+
+require_root() {
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
+}
 
 check_env() {
-  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
+  require_root
   [[ "$(uname -s)" == "Linux" ]] || die "仅支持 Linux"
   command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl"
 }
 
+prepare_tmp() {
+  mkdir -p "$DIR"
+  chmod 700 "$DIR"
+  rm -rf "$TMP"
+  mkdir -p "$TMP"
+  export TMPDIR="$TMP"
+  trap 'rm -rf "$TMP"' EXIT
+}
+
 install_deps() {
-  local miss=()
+  local miss=() c
   for c in curl unzip openssl; do command -v "$c" >/dev/null 2>&1 || miss+=("$c"); done
   [[ ${#miss[@]} -gt 0 ]] || return 0
   log "安装依赖: ${miss[*]}"
@@ -105,12 +122,19 @@ place_bin() {
   mv -f "${TMP}/xray" "$BIN"
 }
 
+start_xray() {
+  systemctl restart xray
+  sleep 1
+  systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
+}
+
 parse_keys() {
   PRIV=""; PUB=""
+  local line k v
   while IFS= read -r line; do
     line="${line%$'\r'}"
     [[ "$line" == *:* ]] || continue
-    local k="${line%%:*}" v
+    k="${line%%:*}"
     v="$(printf '%s' "${line#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     case "$k" in
       "Private key"|"PrivateKey") PRIV="$v" ;;
@@ -120,83 +144,20 @@ parse_keys() {
   [[ -n "$PRIV" && -n "$PUB" ]] || die "解析 x25519 密钥失败"
 }
 
-do_uninstall() {
-  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
-    systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
-  fi
-  rm -f "$SVC_LINK" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
-  rm -rf "$DIR"
-  log "已卸载"
-}
-
-do_upgrade() {
-  check_env
-  [[ -f "$CFG" ]] || die "未找到 ${CFG}"
-  install_deps
-  mkdir -p "$DIR" && chmod 700 "$DIR" && rm -rf "$TMP" && mkdir -p "$TMP" && export TMPDIR="$TMP"
-  download_xray
-  log "校验现有配置"
-  "${TMP}/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
-  place_bin
-  systemctl start xray
-  sleep 1
-  systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
-  log "已升级: $("$BIN" version | head -n 1)"
-}
-
-do_install() {
-  check_env
-  install_deps
-  local sid
-  mkdir -p "$DIR" && chmod 700 "$DIR" && rm -rf "$TMP" && mkdir -p "$TMP" && export TMPDIR="$TMP"
-  download_xray
-
-  [[ -n "$UUID" ]] || UUID="$("${TMP}/xray" uuid)"
-  sid="$(openssl rand -hex 8)"
-  parse_keys "$("${TMP}/xray" x25519)"
-
-  cat > "${TMP}/config.json" <<EOF
-{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
-EOF
-  "${TMP}/xray" run -test -config "${TMP}/config.json" || die "配置校验失败"
-  place_bin
-  chmod 600 "${TMP}/config.json" && mv -f "${TMP}/config.json" "$CFG"
-
-  cat > "$SVC" <<EOF
-[Unit]
-Description=Xray Service
-After=network-online.target nss-lookup.target
-Wants=network-online.target
-[Service]
-Type=simple
-WorkingDirectory=${DIR}
-ExecStart=${BIN} run -config ${CFG}
-Restart=on-failure
-RestartSec=5s
-LimitNOFILE=1048576
-NoNewPrivileges=true
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
-AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
-[Install]
-WantedBy=multi-user.target
-EOF
-  chmod 644 "$SVC"
-  ln -sf "$SVC" "$SVC_LINK"
-  systemctl daemon-reload
-  systemctl enable --now xray
-  sleep 1
-  systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
-
-  print_nodes "$PORT" "$UUID" "$SNI" "$FP" "$PUB" "$sid"
+get_ip() {
+  local ip="" url
+  for url in "https://api.ipify.org" "https://ifconfig.me/ip"; do
+    ip="$(curl -4fsSL --connect-timeout 5 "$url" 2>/dev/null || true)"
+    [[ -n "$ip" ]] && break
+  done
+  [[ -n "$ip" ]] || ip="$(curl -6fsSL --connect-timeout 5 https://api64.ipify.org 2>/dev/null || true)"
+  ip="$(printf '%s' "$ip" | tr -d '[:space:]')"
+  printf '%s' "${ip:-YOUR_SERVER_IP}"
 }
 
 print_nodes() {
   local port="$1" uuid="$2" sni="$3" fp="$4" pub="$5" sid="$6" ip host uri
-  ip="$(curl -4fsSL --connect-timeout 5 https://api.ipify.org 2>/dev/null || curl -4fsSL --connect-timeout 5 https://ifconfig.me/ip 2>/dev/null || curl -6fsSL --connect-timeout 5 https://api64.ipify.org 2>/dev/null || true)"
-  ip="$(printf '%s' "$ip" | tr -d '[:space:]')"
-  [[ -n "$ip" ]] || ip="YOUR_SERVER_IP"
+  ip="$(get_ip)"
   [[ "$ip" == *:* ]] && host="[${ip}]" || host="$ip"
   uri="vless://${uuid}@${host}:${port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${sni}&fp=${fp}&pbk=${pub}&sid=${sid}&type=tcp#xray-reality"
 
@@ -248,8 +209,32 @@ ${uri}
 EOF
 }
 
+do_uninstall() {
+  require_root
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
+    systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
+  fi
+  rm -f "$SVC_LINK" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
+  rm -rf "$DIR"
+  log "已卸载"
+}
+
+do_upgrade() {
+  check_env
+  [[ -f "$CFG" ]] || die "未找到 ${CFG}"
+  install_deps
+  prepare_tmp
+  download_xray
+  log "校验现有配置"
+  "${TMP}/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
+  place_bin
+  start_xray
+  log "已升级: $("$BIN" version | head -n 1)"
+}
+
 do_info() {
-  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
+  require_root
   [[ -f "$CFG" ]] || die "未找到 ${CFG}"
   [[ -x "$BIN" ]] || die "未找到 ${BIN}"
   local flat port uuid sni priv sid
@@ -262,6 +247,51 @@ do_info() {
   [[ -n "$port" && -n "$uuid" && -n "$sni" && -n "$priv" ]] || die "解析 ${CFG} 失败"
   parse_keys "$("$BIN" x25519 -i "$priv")"
   print_nodes "$port" "$uuid" "$sni" "$FP" "$PUB" "$sid"
+}
+
+do_install() {
+  check_env
+  install_deps
+  local sid
+  prepare_tmp
+  download_xray
+
+  [[ -n "$UUID" ]] || UUID="$("${TMP}/xray" uuid)"
+  sid="$(openssl rand -hex 8)"
+  parse_keys "$("${TMP}/xray" x25519)"
+
+  cat > "${TMP}/config.json" <<EOF
+{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
+EOF
+  "${TMP}/xray" run -test -config "${TMP}/config.json" || die "配置校验失败"
+  place_bin
+  chmod 600 "${TMP}/config.json" && mv -f "${TMP}/config.json" "$CFG"
+
+  cat > "$SVC" <<EOF
+[Unit]
+Description=Xray Service
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+[Service]
+Type=simple
+WorkingDirectory=${DIR}
+ExecStart=${BIN} run -config ${CFG}
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 644 "$SVC"
+  ln -sf "$SVC" "$SVC_LINK"
+  systemctl daemon-reload
+  systemctl enable xray >/dev/null 2>&1 || true
+  start_xray
+
+  print_nodes "$PORT" "$UUID" "$SNI" "$FP" "$PUB" "$sid"
 }
 
 case "$ACTION" in
