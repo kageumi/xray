@@ -163,7 +163,7 @@ do_install() {
   parse_keys "$("$BIN" x25519)"
 
   cat > "${TMP_DIR}/config.json" <<EOF
-{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
+{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","minClientVer":"0.0.0","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
   "$BIN" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
   install -m 600 "${TMP_DIR}/config.json" "$CFG"
