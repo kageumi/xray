@@ -195,17 +195,47 @@ EOF
   uri="vless://${UUID}@${host}:${PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=${FP}&pbk=${PUB}&sid=${sid}&type=tcp#xray-reality"
 
   cat > "$INFO" <<EOF
-地址:      ${ip}
-端口:      ${PORT}
-UUID:      ${UUID}
-Flow:      xtls-rprx-vision
-SNI:       ${SNI}
-Target:    ${SNI}:443
-FP:        ${FP}
-ShortId:   ${sid}
-PublicKey: ${PUB}
-
+[v2ray]
 ${uri}
+
+[mihomo]
+- name: xray-reality
+  type: vless
+  server: "${ip}"
+  port: ${PORT}
+  uuid: ${UUID}
+  network: tcp
+  tls: true
+  udp: true
+  flow: xtls-rprx-vision
+  servername: ${SNI}
+  client-fingerprint: ${FP}
+  reality-opts:
+    public-key: ${PUB}
+    short-id: "${sid}"
+
+[sing-box]
+{
+  "type": "vless",
+  "tag": "xray-reality",
+  "server": "${ip}",
+  "server_port": ${PORT},
+  "uuid": "${UUID}",
+  "flow": "xtls-rprx-vision",
+  "tls": {
+    "enabled": true,
+    "server_name": "${SNI}",
+    "utls": {
+      "enabled": true,
+      "fingerprint": "${FP}"
+    },
+    "reality": {
+      "enabled": true,
+      "public_key": "${PUB}",
+      "short_id": "${sid}"
+    }
+  }
+}
 EOF
   chmod 600 "$INFO"
   printf '\n' && cat "$INFO" && printf '\n'

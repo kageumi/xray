@@ -31,7 +31,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh
 ## 常用操作
 
 ```bash
-# 查看节点信息与分享链接
+# 查看节点配置（v2ray / mihomo / sing-box）
 cat /root/xray/info.txt
 
 # 升级
