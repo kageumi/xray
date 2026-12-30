@@ -24,6 +24,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh
 | `--uuid <UUID>` | `-u` | 自动生成 | 节点 UUID |
 | `--sni <DOMAIN>` | `-s` | `itunes.apple.com` | REALITY SNI |
 | `--fp <FP>` | `-f` | `chrome` | uTLS 指纹 |
+| `--info` | — | — | 查看节点配置 |
 | `--upgrade` | — | — | 升级 xray（保留现有配置） |
 | `--uninstall` | — | — | 卸载 |
 | `--help` | `-h` | — | 显示帮助 |
@@ -32,7 +33,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh
 
 ```bash
 # 查看节点配置（v2ray / mihomo / sing-box）
-cat /root/xray/info.txt
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) --info
 
 # 升级
 bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) --upgrade

@@ -4,7 +4,6 @@ set -euo pipefail
 DIR="/root/xray"
 BIN="${DIR}/xray"
 CFG="${DIR}/config.json"
-INFO="${DIR}/info.txt"
 SVC="${DIR}/xray.service"
 SVC_LINK="/etc/systemd/system/xray.service"
 TMP_DIR=""
@@ -28,6 +27,7 @@ usage() {
   -u, --uuid <UUID>   节点 UUID (默认: 自动生成)
   -s, --sni <DOMAIN>  REALITY SNI (默认: itunes.apple.com)
   -f, --fp <FP>       uTLS 指纹 (默认: chrome)
+      --info          查看节点配置
       --upgrade       升级 xray (保留现有配置，校验通过后替换)
       --uninstall     卸载
   -h, --help          显示帮助
@@ -40,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     -u|--uuid) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; UUID="$2"; shift 2 ;;
     -s|--sni) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; SNI="$2"; shift 2 ;;
     -f|--fp) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; FP="$2"; shift 2 ;;
+    --info) ACTION="info"; shift ;;
     --upgrade) ACTION="upgrade"; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -103,7 +104,7 @@ place_bins() {
   systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray
   mkdir -p "$DIR" && chmod 700 "$DIR"
   install -m 755 "${src}/xray" "$BIN"
-  rm -f "${DIR}/geoip.dat" "${DIR}/geosite.dat"
+  rm -f "${DIR}/geoip.dat" "${DIR}/geosite.dat" "${DIR}/info.txt"
 }
 
 parse_keys() {
@@ -151,7 +152,7 @@ do_upgrade() {
 do_install() {
   check_env
   install_deps
-  local sid ip host uri
+  local sid
   mkdir -p "$DIR" && chmod 700 "$DIR"
   TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
   export TMPDIR="$TMP_DIR"
@@ -193,13 +194,19 @@ EOF
   sleep 1
   systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
 
+  print_nodes "$PORT" "$UUID" "$SNI" "$FP" "$PUB" "$sid"
+}
+
+print_nodes() {
+  local port="$1" uuid="$2" sni="$3" fp="$4" pub="$5" sid="$6" ip host uri
   ip="$(curl -4fsSL --connect-timeout 5 https://api.ipify.org 2>/dev/null || curl -4fsSL --connect-timeout 5 https://ifconfig.me/ip 2>/dev/null || curl -6fsSL --connect-timeout 5 https://api64.ipify.org 2>/dev/null || true)"
   ip="$(printf '%s' "$ip" | tr -d '[:space:]')"
   [[ -n "$ip" ]] || ip="YOUR_SERVER_IP"
   [[ "$ip" == *:* ]] && host="[${ip}]" || host="$ip"
-  uri="vless://${UUID}@${host}:${PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=${FP}&pbk=${PUB}&sid=${sid}&type=tcp#xray-reality"
+  uri="vless://${uuid}@${host}:${port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${sni}&fp=${fp}&pbk=${pub}&sid=${sid}&type=tcp#xray-reality"
 
-  cat > "$INFO" <<EOF
+  cat <<EOF
+
 [v2ray]
 ${uri}
 
@@ -207,16 +214,16 @@ ${uri}
 - name: xray-reality
   type: vless
   server: "${ip}"
-  port: ${PORT}
-  uuid: ${UUID}
+  port: ${port}
+  uuid: ${uuid}
   network: tcp
   tls: true
   udp: true
   flow: xtls-rprx-vision
-  servername: ${SNI}
-  client-fingerprint: ${FP}
+  servername: ${sni}
+  client-fingerprint: ${fp}
   reality-opts:
-    public-key: ${PUB}
+    public-key: ${pub}
     short-id: "${sid}"
 
 [sing-box]
@@ -224,31 +231,46 @@ ${uri}
   "type": "vless",
   "tag": "xray-reality",
   "server": "${ip}",
-  "server_port": ${PORT},
-  "uuid": "${UUID}",
+  "server_port": ${port},
+  "uuid": "${uuid}",
   "flow": "xtls-rprx-vision",
   "tls": {
     "enabled": true,
-    "server_name": "${SNI}",
+    "server_name": "${sni}",
     "utls": {
       "enabled": true,
-      "fingerprint": "${FP}"
+      "fingerprint": "${fp}"
     },
     "reality": {
       "enabled": true,
-      "public_key": "${PUB}",
+      "public_key": "${pub}",
       "short_id": "${sid}"
     }
   }
 }
+
 EOF
-  chmod 600 "$INFO"
-  printf '\n' && cat "$INFO" && printf '\n'
-  log "已保存至 ${INFO}"
+}
+
+do_info() {
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
+  [[ -f "$CFG" ]] || die "未找到 ${CFG}"
+  [[ -x "$BIN" ]] || die "未找到 ${BIN}"
+  local flat port uuid sni priv sid
+  flat="$(tr -d '\r\n' < "$CFG")"
+  port="$(printf '%s' "$flat" | sed -nE 's/.*"port"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p')"
+  uuid="$(printf '%s' "$flat" | sed -nE 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+  sni="$(printf '%s' "$flat" | sed -nE 's/.*"serverNames"[[:space:]]*:[[:space:]]*\[[[:space:]]*"([^"]+)".*/\1/p')"
+  priv="$(printf '%s' "$flat" | sed -nE 's/.*"privateKey"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+  sid="$(printf '%s' "$flat" | sed -nE 's/.*"shortIds"[[:space:]]*:[[:space:]]*\[[[:space:]]*"([^"]*)".*/\1/p')"
+  [[ -n "$port" && -n "$uuid" && -n "$sni" && -n "$priv" ]] || die "解析 ${CFG} 失败"
+  parse_keys "$("$BIN" x25519 -i "$priv")"
+  print_nodes "$port" "$uuid" "$sni" "$FP" "$PUB" "$sid"
 }
 
 case "$ACTION" in
   install) do_install ;;
+  info) do_info ;;
   upgrade) do_upgrade ;;
   uninstall) do_uninstall ;;
 esac
