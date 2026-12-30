@@ -6,6 +6,8 @@ BIN="${DIR}/xray"
 CFG="${DIR}/config.json"
 INFO="${DIR}/info.txt"
 SVC="/etc/systemd/system/xray.service"
+TMP_DIR=""
+trap '[[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"' EXIT
 
 PORT=443
 UUID=""
@@ -84,8 +86,8 @@ download_xray() {
   zip="Xray-linux-${arch}.zip"
   url="https://github.com/XTLS/Xray-core/releases/latest/download"
   log "下载 ${zip}"
-  curl -fL --retry 3 --connect-timeout 15 -o "${out}/${zip}" "${url}/${zip}"
-  curl -fL --retry 3 --connect-timeout 15 -o "${out}/${zip}.dgst" "${url}/${zip}.dgst"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "${out}/${zip}" "${url}/${zip}"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "${out}/${zip}.dgst" "${url}/${zip}.dgst"
   expect="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${out}/${zip}.dgst" | tr -d '[:space:]')"
   [[ -n "$expect" ]] || die "解析校验文件失败"
   if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${out}/${zip}" | awk '{print $1}')"
@@ -133,13 +135,11 @@ do_upgrade() {
   check_env
   [[ -f "$CFG" ]] || die "未找到 ${CFG}"
   install_deps
-  local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  download_xray "$tmp"
+  TMP_DIR="$(mktemp -d)"
+  download_xray "$TMP_DIR"
   log "校验现有配置"
-  XRAY_LOCATION_ASSET="${tmp}/bin" "${tmp}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
-  place_bins "${tmp}/bin"
+  XRAY_LOCATION_ASSET="${TMP_DIR}/bin" "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
+  place_bins "${TMP_DIR}/bin"
   systemctl start xray
   systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
   log "已升级: $("$BIN" version | head -n 1)"
@@ -148,21 +148,20 @@ do_upgrade() {
 do_install() {
   check_env
   install_deps
-  local tmp sid ip host uri
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  download_xray "$tmp"
-  place_bins "${tmp}/bin"
+  local sid ip host uri
+  TMP_DIR="$(mktemp -d)"
+  download_xray "$TMP_DIR"
+  place_bins "${TMP_DIR}/bin"
 
   [[ -n "$UUID" ]] || UUID="$("$BIN" uuid)"
   sid="$(openssl rand -hex 8)"
   parse_keys "$("$BIN" x25519)"
 
-  cat > "${tmp}/config.json" <<EOF
-{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["geoip:private"],"outboundTag":"block"},{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]}}
+  cat > "${TMP_DIR}/config.json" <<EOF
+{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"freedom","settings":{"firewall":[{"action":"block"}]}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["geoip:private"],"outboundTag":"block"},{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]}}
 EOF
-  XRAY_LOCATION_ASSET="$DIR" "$BIN" run -test -config "${tmp}/config.json" || die "配置校验失败"
-  install -m 600 "${tmp}/config.json" "$CFG"
+  XRAY_LOCATION_ASSET="$DIR" "$BIN" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
+  install -m 600 "${TMP_DIR}/config.json" "$CFG"
 
   cat > "$SVC" <<EOF
 [Unit]
