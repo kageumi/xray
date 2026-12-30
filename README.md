@@ -23,17 +23,17 @@
 ### 1. 默认安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh)
 ```
 
 ### 2. 自定义参数安装
 
 ```bash
 # 修改端口、SNI、指纹
-curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash -s -- -p 8443 -s www.apple.com -f safari
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) -p 8443 -s www.apple.com -f safari
 
 # 完整自定义示例（含备注、允许 BT、开启 BBR）
-curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash -s -- \
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) \
   --port 443 \
   --uuid 11111111-2222-3333-4444-555555555555 \
   --sni itunes.apple.com \
@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash
 
 ```bash
 # 查看节点信息与分享链接
-curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash -s -- --info
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) --info
 
 # 查看服务状态与日志
 systemctl status xray
@@ -90,7 +90,7 @@ journalctl -u xray -f
 systemctl restart xray
 
 # 完全卸载
-curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash -s -- --uninstall
+bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) --uninstall
 ```
 
 ## 离线单元测试

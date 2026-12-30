@@ -33,7 +33,7 @@ die() { log_error "$*"; exit 1; }
 
 usage() {
   cat <<'EOF'
-用法: curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh | bash -s -- [选项]
+用法: bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) [选项]
 
 默认配置:
   安装目录: /root/xray (必须使用 root 运行)
