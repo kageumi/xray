@@ -94,6 +94,7 @@ download_xray() {
   else actual="$(openssl dgst -sha256 "${out}/${zip}" | awk '{print $NF}')"; fi
   [[ "$expect" == "$actual" ]] || die "SHA256 校验失败"
   unzip -q -o "${out}/${zip}" xray geoip.dat geosite.dat -d "${out}/bin"
+  rm -f "${out}/${zip}" "${out}/${zip}.dgst"
 }
 
 place_bins() {
@@ -135,7 +136,8 @@ do_upgrade() {
   check_env
   [[ -f "$CFG" ]] || die "未找到 ${CFG}"
   install_deps
-  TMP_DIR="$(mktemp -d)"
+  mkdir -p "$DIR" && chmod 700 "$DIR"
+  TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
   download_xray "$TMP_DIR"
   log "校验现有配置"
   XRAY_LOCATION_ASSET="${TMP_DIR}/bin" "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
@@ -149,7 +151,8 @@ do_install() {
   check_env
   install_deps
   local sid ip host uri
-  TMP_DIR="$(mktemp -d)"
+  mkdir -p "$DIR" && chmod 700 "$DIR"
+  TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
   download_xray "$TMP_DIR"
   place_bins "${TMP_DIR}/bin"
 
