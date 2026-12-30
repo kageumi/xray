@@ -6,7 +6,8 @@ BIN="${DIR}/xray"
 CFG="${DIR}/config.json"
 SVC="${DIR}/xray.service"
 SVC_LINK="/etc/systemd/system/xray.service"
-trap 'rm -f "${DIR}/xray.zip" "${DIR}/xray.zip.dgst" "${DIR}/xray.new" "${DIR}/config.json.new"' EXIT
+TMP="${DIR}/tmp"
+trap 'rm -rf "$TMP"' EXIT
 
 PORT=443
 UUID=""
@@ -87,21 +88,21 @@ download_xray() {
   zip="Xray-linux-${arch}.zip"
   url="https://github.com/XTLS/Xray-core/releases/latest/download"
   log "下载 ${zip}"
-  curl -fsSL --retry 3 --connect-timeout 15 -o "${DIR}/xray.zip" "${url}/${zip}"
-  curl -fsSL --retry 3 --connect-timeout 15 -o "${DIR}/xray.zip.dgst" "${url}/${zip}.dgst"
-  expect="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${DIR}/xray.zip.dgst" | tr -d '[:space:]')"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "${TMP}/xray.zip" "${url}/${zip}"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "${TMP}/xray.zip.dgst" "${url}/${zip}.dgst"
+  expect="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${TMP}/xray.zip.dgst" | tr -d '[:space:]')"
   [[ -n "$expect" ]] || die "解析校验文件失败"
-  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${DIR}/xray.zip" | awk '{print $1}')"
-  else actual="$(openssl dgst -sha256 "${DIR}/xray.zip" | awk '{print $NF}')"; fi
+  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${TMP}/xray.zip" | awk '{print $1}')"
+  else actual="$(openssl dgst -sha256 "${TMP}/xray.zip" | awk '{print $NF}')"; fi
   [[ "$expect" == "$actual" ]] || die "SHA256 校验失败"
-  unzip -p "${DIR}/xray.zip" xray > "${DIR}/xray.new"
-  chmod 755 "${DIR}/xray.new"
-  rm -f "${DIR}/xray.zip" "${DIR}/xray.zip.dgst"
+  unzip -q -o "${TMP}/xray.zip" xray -d "$TMP"
+  chmod 755 "${TMP}/xray"
+  rm -f "${TMP}/xray.zip" "${TMP}/xray.zip.dgst"
 }
 
 place_bin() {
   systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray
-  mv -f "${DIR}/xray.new" "$BIN"
+  mv -f "${TMP}/xray" "$BIN"
 }
 
 parse_keys() {
@@ -134,11 +135,10 @@ do_upgrade() {
   check_env
   [[ -f "$CFG" ]] || die "未找到 ${CFG}"
   install_deps
-  mkdir -p "$DIR" && chmod 700 "$DIR"
-  export TMPDIR="$DIR"
+  mkdir -p "$DIR" && chmod 700 "$DIR" && rm -rf "$TMP" && mkdir -p "$TMP" && export TMPDIR="$TMP"
   download_xray
   log "校验现有配置"
-  "${DIR}/xray.new" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
+  "${TMP}/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
   place_bin
   systemctl start xray
   sleep 1
@@ -150,20 +150,19 @@ do_install() {
   check_env
   install_deps
   local sid
-  mkdir -p "$DIR" && chmod 700 "$DIR"
-  export TMPDIR="$DIR"
+  mkdir -p "$DIR" && chmod 700 "$DIR" && rm -rf "$TMP" && mkdir -p "$TMP" && export TMPDIR="$TMP"
   download_xray
 
-  [[ -n "$UUID" ]] || UUID="$("${DIR}/xray.new" uuid)"
+  [[ -n "$UUID" ]] || UUID="$("${TMP}/xray" uuid)"
   sid="$(openssl rand -hex 8)"
-  parse_keys "$("${DIR}/xray.new" x25519)"
+  parse_keys "$("${TMP}/xray" x25519)"
 
-  cat > "${DIR}/config.json.new" <<EOF
+  cat > "${TMP}/config.json" <<EOF
 {"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
-  "${DIR}/xray.new" run -test -config "${DIR}/config.json.new" || die "配置校验失败"
+  "${TMP}/xray" run -test -config "${TMP}/config.json" || die "配置校验失败"
   place_bin
-  chmod 600 "${DIR}/config.json.new" && mv -f "${DIR}/config.json.new" "$CFG"
+  chmod 600 "${TMP}/config.json" && mv -f "${TMP}/config.json" "$CFG"
 
   cat > "$SVC" <<EOF
 [Unit]
