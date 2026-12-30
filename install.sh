@@ -50,7 +50,7 @@ done
 
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die "无效端口: ${PORT}"
 PORT=$((10#$PORT))
-[[ -z "$UUID" ]] || [[ "$UUID" =~ ^[0-9a-fA-F-]{36}$ ]] || die "无效 UUID: ${UUID}"
+[[ -z "$UUID" ]] || [[ "$UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || die "无效 UUID: ${UUID}"
 [[ "$SNI" =~ ^[A-Za-z0-9.-]+$ ]] || die "无效 SNI: ${SNI}"
 case "$FP" in
   chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) ;;
@@ -144,6 +144,7 @@ do_upgrade() {
   "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
   place_bins "${TMP_DIR}/bin"
   systemctl start xray
+  sleep 1
   systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
   log "已升级: $("$BIN" version | head -n 1)"
 }
@@ -151,21 +152,22 @@ do_upgrade() {
 do_install() {
   check_env
   install_deps
-  local sid
+  local sid tbin
   mkdir -p "$DIR" && chmod 700 "$DIR"
   TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
   export TMPDIR="$TMP_DIR"
   download_xray "$TMP_DIR"
-  place_bins "${TMP_DIR}/bin"
+  tbin="${TMP_DIR}/bin/xray"
 
-  [[ -n "$UUID" ]] || UUID="$("$BIN" uuid)"
+  [[ -n "$UUID" ]] || UUID="$("$tbin" uuid)"
   sid="$(openssl rand -hex 8)"
-  parse_keys "$("$BIN" x25519)"
+  parse_keys "$("$tbin" x25519)"
 
   cat > "${TMP_DIR}/config.json" <<EOF
 {"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
-  "$BIN" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
+  "$tbin" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
+  place_bins "${TMP_DIR}/bin"
   install -m 600 "${TMP_DIR}/config.json" "$CFG"
 
   cat > "$SVC" <<EOF
