@@ -104,7 +104,6 @@ place_bins() {
   systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray
   mkdir -p "$DIR" && chmod 700 "$DIR"
   install -m 755 "${src}/xray" "$BIN"
-  rm -f "${DIR}/geoip.dat" "${DIR}/geosite.dat" "${DIR}/info.txt"
 }
 
 parse_keys() {
