@@ -94,7 +94,7 @@ download_xray() {
   if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${out}/${zip}" | awk '{print $1}')"
   else actual="$(openssl dgst -sha256 "${out}/${zip}" | awk '{print $NF}')"; fi
   [[ "$expect" == "$actual" ]] || die "SHA256 校验失败"
-  unzip -q -o "${out}/${zip}" xray geoip.dat geosite.dat -d "${out}/bin"
+  unzip -q -o "${out}/${zip}" xray -d "${out}/bin"
   rm -f "${out}/${zip}" "${out}/${zip}.dgst"
 }
 
@@ -103,8 +103,7 @@ place_bins() {
   systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray
   mkdir -p "$DIR" && chmod 700 "$DIR"
   install -m 755 "${src}/xray" "$BIN"
-  install -m 644 "${src}/geoip.dat" "${DIR}/geoip.dat"
-  install -m 644 "${src}/geosite.dat" "${DIR}/geosite.dat"
+  rm -f "${DIR}/geoip.dat" "${DIR}/geosite.dat"
 }
 
 parse_keys() {
@@ -142,7 +141,7 @@ do_upgrade() {
   export TMPDIR="$TMP_DIR"
   download_xray "$TMP_DIR"
   log "校验现有配置"
-  XRAY_LOCATION_ASSET="${TMP_DIR}/bin" "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
+  "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
   place_bins "${TMP_DIR}/bin"
   systemctl start xray
   systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
@@ -164,9 +163,9 @@ do_install() {
   parse_keys "$("$BIN" x25519)"
 
   cat > "${TMP_DIR}/config.json" <<EOF
-{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"freedom","settings":{"firewall":[{"action":"block"}]}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["geoip:private"],"outboundTag":"block"},{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]}}
+{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}}}],"outbounds":[{"protocol":"freedom"}]}
 EOF
-  XRAY_LOCATION_ASSET="$DIR" "$BIN" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
+  "$BIN" run -test -config "${TMP_DIR}/config.json" || die "配置校验失败"
   install -m 600 "${TMP_DIR}/config.json" "$CFG"
 
   cat > "$SVC" <<EOF
@@ -177,7 +176,6 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${DIR}
-Environment="XRAY_LOCATION_ASSET=${DIR}"
 ExecStart=${BIN} run -config ${CFG}
 Restart=on-failure
 RestartSec=5s
