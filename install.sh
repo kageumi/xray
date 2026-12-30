@@ -1,542 +1,219 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALL_DIR="/root/xray"
-XRAY_BIN="${INSTALL_DIR}/xray"
-CONFIG_FILE="${INSTALL_DIR}/config.json"
-INFO_FILE="${INSTALL_DIR}/info.txt"
-SERVICE_FILE="/etc/systemd/system/xray.service"
-BBR_SYSCTL_FILE="/etc/sysctl.d/99-xray-bbr.conf"
+DIR="/root/xray"
+BIN="${DIR}/xray"
+CFG="${DIR}/config.json"
+INFO="${DIR}/info.txt"
+SVC="/etc/systemd/system/xray.service"
 
-reset_defaults() {
-  PORT="443"
-  UUID=""
-  SNI="itunes.apple.com"
-  DEST=""
-  FP="chrome"
-  SHORT_ID=""
-  SERVER_IP=""
-  TAG="xray-reality"
-  ALLOW_BT=0
-  ENABLE_BBR=0
-  ACTION="install"
-  PRIVATE_KEY=""
-  PUBLIC_KEY=""
-}
+PORT=443
+UUID=""
+SNI="itunes.apple.com"
+FP="chrome"
+ACTION="install"
 
-reset_defaults
-
-log_info() { printf '[INFO] %s\n' "$*"; }
-log_warn() { printf '[WARN] %s\n' "$*" >&2; }
-log_error() { printf '[ERROR] %s\n' "$*" >&2; }
-die() { log_error "$*"; exit 1; }
+die() { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
+log() { printf '[INFO] %s\n' "$*"; }
 
 usage() {
   cat <<'EOF'
 用法: bash <(curl -fsSL https://raw.githubusercontent.com/kageumi/xray/main/install.sh) [选项]
 
 选项:
-  -p, --port <PORT>       监听端口 (默认: 443)
-  -u, --uuid <UUID>       节点 UUID (默认: 自动生成)
-  -s, --sni <DOMAIN>      REALITY SNI (默认: itunes.apple.com)
-  -d, --dest <HOST:PORT>  回落目标 (默认: <SNI>:443)
-  -f, --fp <FP>           uTLS 指纹 (默认: chrome)
-      --short-id <HEX>    ShortId，1-16 位偶数十六进制 (默认: 自动生成)
-      --ip <IP>           服务器地址 (默认: 自动探测)
-      --tag <NAME>        节点备注 (默认: xray-reality)
-      --allow-bt          允许 BT 流量
-      --bbr               开启 BBR
-      --info              查看节点信息
-      --uninstall         卸载
-  -h, --help              显示帮助
+  -p, --port <PORT>   监听端口 (默认: 443)
+  -u, --uuid <UUID>   节点 UUID (默认: 自动生成)
+  -s, --sni <DOMAIN>  REALITY SNI (默认: itunes.apple.com)
+  -f, --fp <FP>       uTLS 指纹 (默认: chrome)
+      --upgrade       升级 xray (保留现有配置，校验通过后替换)
+      --uninstall     卸载
+  -h, --help          显示帮助
 EOF
 }
 
-validate_port() {
-  [[ "$1" =~ ^[0-9]+$ ]] || return 1
-  local num=$((10#$1))
-  (( num >= 1 && num <= 65535 ))
-}
-
-validate_uuid() {
-  [[ "$1" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
-}
-
-validate_sni() {
-  local sni="$1"
-  [[ -n "$sni" && ${#sni} -le 253 ]] || return 1
-  [[ "$sni" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$ ]]
-}
-
-validate_dest() {
-  local dest="$1" host="" port=""
-  if [[ "$dest" =~ ^\[([0-9a-fA-F:]+)\]:([0-9]+)$ ]]; then
-    host="${BASH_REMATCH[1]}"
-    port="${BASH_REMATCH[2]}"
-    [[ -n "$host" ]] || return 1
-  elif [[ "$dest" =~ ^([^:[:space:]]+):([0-9]+)$ ]]; then
-    host="${BASH_REMATCH[1]}"
-    port="${BASH_REMATCH[2]}"
-    validate_sni "$host" || return 1
-  else
-    return 1
-  fi
-  validate_port "$port"
-}
-
-validate_fp() {
+while [[ $# -gt 0 ]]; do
   case "$1" in
-    chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) return 0 ;;
-    *) return 1 ;;
+    -p|--port) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; PORT="$2"; shift 2 ;;
+    -u|--uuid) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; UUID="$2"; shift 2 ;;
+    -s|--sni) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; SNI="$2"; shift 2 ;;
+    -f|--fp) [[ $# -ge 2 ]] || die "参数 $1 缺少值"; FP="$2"; shift 2 ;;
+    --upgrade) ACTION="upgrade"; shift ;;
+    --uninstall) ACTION="uninstall"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "未知参数: $1" ;;
   esac
-}
+done
 
-validate_short_id() {
-  [[ "$1" =~ ^[0-9a-fA-F]{1,16}$ ]] && (( ${#1} % 2 == 0 ))
-}
+[[ "$PORT" =~ ^[0-9]+$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die "无效端口: ${PORT}"
+PORT=$((10#$PORT))
+[[ -z "$UUID" ]] || [[ "$UUID" =~ ^[0-9a-fA-F-]{36}$ ]] || die "无效 UUID: ${UUID}"
+[[ "$SNI" =~ ^[A-Za-z0-9.-]+$ ]] || die "无效 SNI: ${SNI}"
+case "$FP" in
+  chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) ;;
+  *) die "无效 fp: ${FP}" ;;
+esac
 
-validate_ip() {
-  local ip="$1"
-  [[ -n "$ip" ]] || return 1
-  case "$ip" in
-    *[[:space:]\"\'\\/?#@]*) return 1 ;;
-  esac
-  if [[ "$ip" == *:* ]]; then
-    [[ "$ip" =~ ^[0-9a-fA-F:]+$ ]]
-  else
-    validate_sni "$ip"
-  fi
-}
-
-json_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  printf '%s' "$s"
-}
-
-urlencode() {
-  local LC_ALL=C str="$1" i ch code hex out=""
-  for (( i = 0; i < ${#str}; i++ )); do
-    ch="${str:i:1}"
-    case "$ch" in
-      [a-zA-Z0-9.~_-]) out+="$ch" ;;
-      *)
-        printf -v code '%d' "'$ch"
-        printf -v hex '%%%02X' "$(( code & 255 ))"
-        out+="$hex"
-        ;;
-    esac
-  done
-  printf '%s' "$out"
-}
-
-format_host_for_uri() {
-  local host="$1"
-  if [[ "$host" == *:* && "$host" != \[*\] ]]; then
-    printf '[%s]' "$host"
-  else
-    printf '%s' "$host"
-  fi
-}
-
-build_vless_uri() {
-  local uuid="$1" ip="$2" port="$3" sni="$4" fp="$5" pbk="$6" sid="$7" tag="$8"
-  printf 'vless://%s@%s:%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=%s&pbk=%s&sid=%s&type=tcp#%s\n' \
-    "$uuid" "$(format_host_for_uri "$ip")" "$port" "$sni" "$fp" "$pbk" "$sid" "$(urlencode "$tag")"
-}
-
-detect_arch() {
-  case "${1:-$(uname -m)}" in
-    x86_64|amd64) printf '64\n' ;;
-    aarch64|arm64) printf 'arm64-v8a\n' ;;
-    armv7l|armv7) printf 'arm32-v7a\n' ;;
-    riscv64) printf 'riscv64\n' ;;
-    *) return 1 ;;
-  esac
-}
-
-parse_x25519_output() {
-  local line key val
-  PRIVATE_KEY=""
-  PUBLIC_KEY=""
-  while IFS= read -r line; do
-    line="${line%$'\r'}"
-    [[ "$line" == *:* ]] || continue
-    key="${line%%:*}"
-    val="$(printf '%s' "${line#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-    case "$key" in
-      "Private key"|"PrivateKey") PRIVATE_KEY="$val" ;;
-      "Public key"|"PublicKey"|"Password"|"Password (PublicKey)") PUBLIC_KEY="$val" ;;
-    esac
-  done <<< "$1"
-  [[ -n "$PRIVATE_KEY" && -n "$PUBLIC_KEY" ]]
-}
-
-render_config_json() {
-  local port="$1" uuid="$2" dest="$3" sni="$4" private_key="$5" short_id="$6" allow_bt="$7"
-  local bt_rule=""
-  if [[ "$allow_bt" -eq 0 ]]; then
-    bt_rule=',
-      {
-        "type": "field",
-        "protocol": [
-          "bittorrent"
-        ],
-        "outboundTag": "block"
-      }'
-  fi
-  cat <<EOF
-{
-  "log": {
-    "loglevel": "warning",
-    "access": "none"
-  },
-  "inbounds": [
-    {
-      "listen": "0.0.0.0",
-      "port": ${port},
-      "protocol": "vless",
-      "settings": {
-        "clients": [
-          {
-            "id": "$(json_escape "$uuid")",
-            "flow": "xtls-rprx-vision"
-          }
-        ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "tcp",
-        "security": "reality",
-        "realitySettings": {
-          "show": false,
-          "dest": "$(json_escape "$dest")",
-          "xver": 0,
-          "serverNames": [
-            "$(json_escape "$sni")"
-          ],
-          "privateKey": "$(json_escape "$private_key")",
-          "shortIds": [
-            "$(json_escape "$short_id")"
-          ]
-        }
-      },
-      "sniffing": {
-        "enabled": true,
-        "destOverride": [
-          "http",
-          "tls",
-          "quic"
-        ],
-        "routeOnly": true
-      }
-    }
-  ],
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom"
-    },
-    {
-      "tag": "block",
-      "protocol": "blackhole"
-    }
-  ],
-  "routing": {
-    "domainStrategy": "AsIs",
-    "rules": [
-      {
-        "type": "field",
-        "ip": [
-          "geoip:private"
-        ],
-        "outboundTag": "block"
-      }${bt_rule}
-    ]
-  }
-}
-EOF
-}
-
-parse_args() {
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      -p|--port) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; PORT="$2"; shift 2 ;;
-      -u|--uuid) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; UUID="$2"; shift 2 ;;
-      -s|--sni) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; SNI="$2"; shift 2 ;;
-      -d|--dest) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; DEST="$2"; shift 2 ;;
-      -f|--fp) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; FP="$2"; shift 2 ;;
-      --short-id) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; SHORT_ID="$2"; shift 2 ;;
-      --ip) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; SERVER_IP="$2"; shift 2 ;;
-      --tag) [[ $# -ge 2 ]] || { log_error "参数 $1 缺少值"; return 1; }; TAG="$2"; shift 2 ;;
-      --allow-bt) ALLOW_BT=1; shift ;;
-      --bbr) ENABLE_BBR=1; shift ;;
-      --info) ACTION="info"; shift ;;
-      --uninstall) ACTION="uninstall"; shift ;;
-      -h|--help) ACTION="help"; shift ;;
-      *) log_error "未知参数: $1"; return 1 ;;
-    esac
-  done
-
-  [[ "$ACTION" == "install" ]] || return 0
-  [[ -n "$DEST" ]] || DEST="${SNI}:443"
-
-  validate_port "$PORT" || { log_error "无效端口: ${PORT}"; return 1; }
-  PORT="$((10#$PORT))"
-  [[ -z "$UUID" ]] || validate_uuid "$UUID" || { log_error "无效 UUID: ${UUID}"; return 1; }
-  validate_sni "$SNI" || { log_error "无效 SNI: ${SNI}"; return 1; }
-  validate_dest "$DEST" || { log_error "无效 dest: ${DEST}"; return 1; }
-  validate_fp "$FP" || { log_error "无效 fp: ${FP}"; return 1; }
-  [[ -z "$SHORT_ID" ]] || validate_short_id "$SHORT_ID" || { log_error "无效 short-id: ${SHORT_ID}"; return 1; }
-  [[ -z "$SERVER_IP" ]] || validate_ip "$SERVER_IP" || { log_error "无效地址: ${SERVER_IP}"; return 1; }
-}
-
-check_root() {
+check_env() {
   [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
-}
-
-check_os_and_systemd() {
   [[ "$(uname -s)" == "Linux" ]] || die "仅支持 Linux"
   command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl"
 }
 
-install_dependencies() {
-  local missing=() pkg_cmd="" pkgs=() p
-  command -v curl >/dev/null 2>&1 || missing+=("curl")
-  command -v unzip >/dev/null 2>&1 || missing+=("unzip")
-  command -v openssl >/dev/null 2>&1 || missing+=("openssl")
-  command -v ss >/dev/null 2>&1 || missing+=("iproute2")
-  [[ ${#missing[@]} -gt 0 ]] || return 0
-
-  log_info "安装依赖: ${missing[*]}"
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -y
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
-  elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
-    command -v dnf >/dev/null 2>&1 && pkg_cmd="dnf" || pkg_cmd="yum"
-    for p in "${missing[@]}"; do
-      [[ "$p" == "iproute2" ]] && pkgs+=("iproute") || pkgs+=("$p")
-    done
-    "$pkg_cmd" install -y "${pkgs[@]}"
-  elif command -v pacman >/dev/null 2>&1; then
-    pacman -Sy --noconfirm "${missing[@]}"
-  elif command -v zypper >/dev/null 2>&1; then
-    zypper --non-interactive install "${missing[@]}"
-  else
-    die "未找到可用包管理器，请手动安装: ${missing[*]}"
-  fi
+install_deps() {
+  local miss=()
+  for c in curl unzip openssl; do command -v "$c" >/dev/null 2>&1 || miss+=("$c"); done
+  [[ ${#miss[@]} -gt 0 ]] || return 0
+  log "安装依赖: ${miss[*]}"
+  if command -v apt-get >/dev/null 2>&1; then apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${miss[@]}"
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y "${miss[@]}"
+  elif command -v yum >/dev/null 2>&1; then yum install -y "${miss[@]}"
+  elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm "${miss[@]}"
+  elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install "${miss[@]}"
+  else die "请手动安装: ${miss[*]}"; fi
 }
 
-check_port_available() {
-  local lines
-  lines="$(ss -tlnp 2>/dev/null | awk -v p=":${PORT}" '$4 ~ (p "$")' || true)"
-  [[ -n "$lines" ]] || return 0
-  if printf '%s\n' "$lines" | grep -vq '"xray"'; then
-    log_error "端口 ${PORT} 已被占用:"
-    printf '%s\n' "$lines" >&2
-    exit 1
-  fi
+download_xray() {
+  local out="$1" arch url zip expect actual
+  case "$(uname -m)" in
+    x86_64|amd64) arch="64" ;;
+    aarch64|arm64) arch="arm64-v8a" ;;
+    armv7l|armv7) arch="arm32-v7a" ;;
+    riscv64) arch="riscv64" ;;
+    *) die "不支持的架构: $(uname -m)" ;;
+  esac
+  zip="Xray-linux-${arch}.zip"
+  url="https://github.com/XTLS/Xray-core/releases/latest/download"
+  log "下载 ${zip}"
+  curl -fL --retry 3 --connect-timeout 15 -o "${out}/${zip}" "${url}/${zip}"
+  curl -fL --retry 3 --connect-timeout 15 -o "${out}/${zip}.dgst" "${url}/${zip}.dgst"
+  expect="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${out}/${zip}.dgst" | tr -d '[:space:]')"
+  [[ -n "$expect" ]] || die "解析校验文件失败"
+  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${out}/${zip}" | awk '{print $1}')"
+  else actual="$(openssl dgst -sha256 "${out}/${zip}" | awk '{print $NF}')"; fi
+  [[ "$expect" == "$actual" ]] || die "SHA256 校验失败"
+  unzip -q -o "${out}/${zip}" xray geoip.dat geosite.dat -d "${out}/bin"
 }
 
-download_and_install_xray() {
-  local arch_zip base_url zip_name dgst_name tmp_dir expected_sha actual_sha
-  arch_zip="$(detect_arch)" || die "不支持的架构: $(uname -m)"
-  base_url="https://github.com/XTLS/Xray-core/releases/latest/download"
-  zip_name="Xray-linux-${arch_zip}.zip"
-  dgst_name="${zip_name}.dgst"
-  tmp_dir="$(mktemp -d)"
-  trap "rm -rf '$tmp_dir'" EXIT
-
-  log_info "下载 ${zip_name}"
-  curl -fL --retry 3 --connect-timeout 15 -o "${tmp_dir}/${zip_name}" "${base_url}/${zip_name}"
-  curl -fL --retry 3 --connect-timeout 15 -o "${tmp_dir}/${dgst_name}" "${base_url}/${dgst_name}"
-
-  log_info "校验 SHA256"
-  expected_sha="$(awk -F'= *' '/^SHA2-256=/ {print $2; exit}' "${tmp_dir}/${dgst_name}" | tr -d '[:space:]')"
-  [[ -n "$expected_sha" ]] || die "解析校验文件失败: ${dgst_name}"
-
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual_sha="$(sha256sum "${tmp_dir}/${zip_name}" | awk '{print $1}')"
-  elif command -v openssl >/dev/null 2>&1; then
-    actual_sha="$(openssl dgst -sha256 "${tmp_dir}/${zip_name}" | awk '{print $NF}')"
-  else
-    die "缺少 sha256sum 或 openssl"
-  fi
-  [[ "$expected_sha" == "$actual_sha" ]] || die "SHA256 校验失败"
-
-  unzip -q -o "${tmp_dir}/${zip_name}" xray geoip.dat geosite.dat -d "${tmp_dir}/extract"
-
-  if systemctl is-active --quiet xray 2>/dev/null; then
-    log_info "停止现有 xray 服务"
-    systemctl stop xray
-  fi
-
-  mkdir -p "$INSTALL_DIR"
-  chmod 700 "$INSTALL_DIR"
-  install -m 755 "${tmp_dir}/extract/xray" "$XRAY_BIN"
-  install -m 644 "${tmp_dir}/extract/geoip.dat" "${INSTALL_DIR}/geoip.dat"
-  install -m 644 "${tmp_dir}/extract/geosite.dat" "${INSTALL_DIR}/geosite.dat"
-
-  rm -rf "$tmp_dir"
-  trap - EXIT
-  log_info "已安装至 ${INSTALL_DIR} ($("$XRAY_BIN" version | head -n 1))"
+place_bins() {
+  local src="$1"
+  systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray
+  mkdir -p "$DIR" && chmod 700 "$DIR"
+  install -m 755 "${src}/xray" "$BIN"
+  install -m 644 "${src}/geoip.dat" "${DIR}/geoip.dat"
+  install -m 644 "${src}/geosite.dat" "${DIR}/geosite.dat"
 }
 
-write_config_and_verify() {
-  local tmp_cfg
-  tmp_cfg="$(mktemp "${INSTALL_DIR}/.config.XXXXXX.json")"
-  render_config_json "$PORT" "$UUID" "$DEST" "$SNI" "$PRIVATE_KEY" "$SHORT_ID" "$ALLOW_BT" > "$tmp_cfg"
-  chmod 600 "$tmp_cfg"
-  log_info "测试配置"
-  if ! XRAY_LOCATION_ASSET="$INSTALL_DIR" "$XRAY_BIN" run -test -config "$tmp_cfg"; then
-    rm -f "$tmp_cfg"
-    die "配置校验失败"
-  fi
-  mv -f "$tmp_cfg" "$CONFIG_FILE"
-  chmod 600 "$CONFIG_FILE"
+parse_keys() {
+  PRIV=""; PUB=""
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    [[ "$line" == *:* ]] || continue
+    local k="${line%%:*}" v
+    v="$(printf '%s' "${line#*:}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    case "$k" in
+      "Private key"|"PrivateKey") PRIV="$v" ;;
+      "Public key"|"PublicKey"|"Password"|"Password (PublicKey)") PUB="$v" ;;
+    esac
+  done <<< "$1"
+  [[ -n "$PRIV" && -n "$PUB" ]] || die "解析 x25519 密钥失败"
 }
 
-write_systemd_service() {
-  log_info "配置服务 ${SERVICE_FILE}"
-  cat > "$SERVICE_FILE" <<EOF
+do_uninstall() {
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "需要 root 权限"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
+    systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
+  fi
+  rm -f "$SVC" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
+  rm -rf "$DIR"
+  log "已卸载"
+}
+
+do_upgrade() {
+  check_env
+  [[ -f "$CFG" ]] || die "未找到 ${CFG}"
+  install_deps
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  download_xray "$tmp"
+  log "校验现有配置"
+  XRAY_LOCATION_ASSET="${tmp}/bin" "${tmp}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
+  place_bins "${tmp}/bin"
+  systemctl start xray
+  systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
+  log "已升级: $("$BIN" version | head -n 1)"
+}
+
+do_install() {
+  check_env
+  install_deps
+  local tmp sid ip host uri
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  download_xray "$tmp"
+  place_bins "${tmp}/bin"
+
+  [[ -n "$UUID" ]] || UUID="$("$BIN" uuid)"
+  sid="$(openssl rand -hex 8)"
+  parse_keys "$("$BIN" x25519)"
+
+  cat > "${tmp}/config.json" <<EOF
+{"log":{"loglevel":"warning","access":"none"},"inbounds":[{"listen":"0.0.0.0","port":${PORT},"protocol":"vless","settings":{"clients":[{"id":"${UUID}","flow":"xtls-rprx-vision"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"show":false,"target":"${SNI}:443","xver":0,"serverNames":["${SNI}"],"privateKey":"${PRIV}","shortIds":["${sid}"]}},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}}],"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","ip":["geoip:private"],"outboundTag":"block"},{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]}}
+EOF
+  XRAY_LOCATION_ASSET="$DIR" "$BIN" run -test -config "${tmp}/config.json" || die "配置校验失败"
+  install -m 600 "${tmp}/config.json" "$CFG"
+
+  cat > "$SVC" <<EOF
 [Unit]
-Description=Xray Service (VLESS TCP REALITY Vision)
-Documentation=https://github.com/XTLS/Xray-core
+Description=Xray Service
 After=network-online.target nss-lookup.target
 Wants=network-online.target
-
 [Service]
 Type=simple
-WorkingDirectory=${INSTALL_DIR}
-Environment="XRAY_LOCATION_ASSET=${INSTALL_DIR}"
-ExecStart=${XRAY_BIN} run -config ${CONFIG_FILE}
+WorkingDirectory=${DIR}
+Environment="XRAY_LOCATION_ASSET=${DIR}"
+ExecStart=${BIN} run -config ${CFG}
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=1048576
 NoNewPrivileges=true
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
-
 [Install]
 WantedBy=multi-user.target
 EOF
-
   systemctl daemon-reload
   systemctl enable --now xray
   sleep 1
-  if ! systemctl is-active --quiet xray; then
-    log_error "xray 启动失败:"
-    journalctl -u xray -n 20 --no-pager >&2 || true
-    exit 1
-  fi
-}
+  systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
 
-configure_firewall() {
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; then
-    log_info "ufw 放行 ${PORT}/tcp"
-    ufw allow "${PORT}/tcp" >/dev/null
-  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    log_info "firewalld 放行 ${PORT}/tcp"
-    firewall-cmd --permanent --add-port="${PORT}/tcp" >/dev/null
-    firewall-cmd --reload >/dev/null
-  fi
-}
+  ip="$(curl -4fsSL --connect-timeout 5 https://api.ipify.org 2>/dev/null || curl -4fsSL --connect-timeout 5 https://ifconfig.me/ip 2>/dev/null || curl -6fsSL --connect-timeout 5 https://api64.ipify.org 2>/dev/null || true)"
+  ip="$(printf '%s' "$ip" | tr -d '[:space:]')"
+  [[ -n "$ip" ]] || ip="YOUR_SERVER_IP"
+  [[ "$ip" == *:* ]] && host="[${ip}]" || host="$ip"
+  uri="vless://${UUID}@${host}:${PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=${FP}&pbk=${PUB}&sid=${sid}&type=tcp#xray-reality"
 
-configure_bbr() {
-  [[ "$ENABLE_BBR" -eq 1 ]] || return 0
-  log_info "开启 BBR"
-  printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > "$BBR_SYSCTL_FILE"
-  sysctl --system >/dev/null 2>&1 || sysctl -p "$BBR_SYSCTL_FILE" >/dev/null 2>&1 || log_warn "BBR 参数生效失败"
-}
-
-detect_public_ip() {
-  local ip=""
-  ip="$(curl -4fsSL --connect-timeout 5 https://api.ipify.org 2>/dev/null || true)"
-  [[ -n "$ip" ]] || ip="$(curl -4fsSL --connect-timeout 5 https://ifconfig.me/ip 2>/dev/null || true)"
-  [[ -n "$ip" ]] || ip="$(curl -6fsSL --connect-timeout 5 https://api64.ipify.org 2>/dev/null || true)"
-  printf '%s' "$ip" | tr -d '[:space:]'
-}
-
-save_and_print_info() {
-  cat > "$INFO_FILE" <<EOF
-地址:      ${SERVER_IP}
+  cat > "$INFO" <<EOF
+地址:      ${ip}
 端口:      ${PORT}
 UUID:      ${UUID}
 Flow:      xtls-rprx-vision
 SNI:       ${SNI}
-Dest:      ${DEST}
+Target:    ${SNI}:443
 FP:        ${FP}
-ShortId:   ${SHORT_ID}
-PublicKey: ${PUBLIC_KEY}
+ShortId:   ${sid}
+PublicKey: ${PUB}
 
-$1
+${uri}
 EOF
-  chmod 600 "$INFO_FILE"
-  printf '\n'
-  cat "$INFO_FILE"
-  printf '\n'
-  log_info "已保存至 ${INFO_FILE}"
+  chmod 600 "$INFO"
+  printf '\n' && cat "$INFO" && printf '\n'
+  log "已保存至 ${INFO}"
 }
 
-show_info() {
-  check_root
-  [[ -f "$INFO_FILE" ]] || die "未找到 ${INFO_FILE}"
-  cat "$INFO_FILE"
-}
-
-uninstall_xray() {
-  check_root
-  log_info "卸载 xray"
-  if command -v systemctl >/dev/null 2>&1; then
-    systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
-    systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
-  fi
-  if [[ -f "$SERVICE_FILE" ]]; then
-    rm -f "$SERVICE_FILE"
-    command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true
-  fi
-  if [[ -f "$BBR_SYSCTL_FILE" ]]; then
-    rm -f "$BBR_SYSCTL_FILE"
-    command -v sysctl >/dev/null 2>&1 && sysctl --system >/dev/null 2>&1 || true
-  fi
-  [[ -d "$INSTALL_DIR" ]] && rm -rf "$INSTALL_DIR"
-  log_info "已卸载"
-}
-
-main() {
-  parse_args "$@" || exit 1
-  case "$ACTION" in
-    help) usage; exit 0 ;;
-    info) show_info; exit 0 ;;
-    uninstall) uninstall_xray; exit 0 ;;
-  esac
-
-  check_root
-  check_os_and_systemd
-  install_dependencies
-  check_port_available
-  download_and_install_xray
-
-  [[ -n "$UUID" ]] || UUID="$("$XRAY_BIN" uuid)"
-  [[ -n "$SHORT_ID" ]] || SHORT_ID="$(openssl rand -hex 8)"
-
-  local x25519_out
-  x25519_out="$("$XRAY_BIN" x25519)"
-  parse_x25519_output "$x25519_out" || die "解析 x25519 密钥失败"
-
-  if [[ -z "$SERVER_IP" ]]; then
-    SERVER_IP="$(detect_public_ip)"
-    [[ -n "$SERVER_IP" ]] || die "获取公网 IP 失败，请通过 --ip 指定"
-  fi
-
-  write_config_and_verify
-  write_systemd_service
-  configure_firewall
-  configure_bbr
-  save_and_print_info "$(build_vless_uri "$UUID" "$SERVER_IP" "$PORT" "$SNI" "$FP" "$PUBLIC_KEY" "$SHORT_ID" "$TAG")"
-}
-
-if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
-fi
+case "$ACTION" in
+  install) do_install ;;
+  upgrade) do_upgrade ;;
+  uninstall) do_uninstall ;;
+esac
