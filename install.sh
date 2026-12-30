@@ -224,6 +224,7 @@ ${uri}
   reality-opts:
     public-key: ${pub}
     short-id: "${sid}"
+    support-x25519mlkem768: true
 
 [sing-box]
 {
