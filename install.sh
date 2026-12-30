@@ -6,6 +6,7 @@ BIN="${DIR}/xray"
 CFG="${DIR}/config.json"
 SVC="${DIR}/xray.service"
 SVC_LINK="/etc/systemd/system/xray.service"
+BBR_CONF="/etc/sysctl.d/99-xray-bbr.conf"
 TMP="${DIR}/tmp"
 
 PORT=443
@@ -128,6 +129,14 @@ start_xray() {
   systemctl is-active --quiet xray || { journalctl -u xray -n 20 --no-pager >&2 || true; die "xray 启动失败"; }
 }
 
+enable_bbr() {
+  [[ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)" == "bbr" ]] && return 0
+  sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || return 0
+  mkdir -p /etc/sysctl.d
+  printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > "$BBR_CONF"
+  log "已启用 BBR"
+}
+
 parse_keys() {
   PRIV=""; PUB=""
   local line k v
@@ -215,7 +224,7 @@ do_uninstall() {
     systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
     systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
   fi
-  rm -f "$SVC_LINK" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
+  rm -f "$SVC_LINK" "$BBR_CONF" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
   rm -rf "$DIR"
   log "已卸载"
 }
@@ -290,6 +299,7 @@ EOF
   systemctl daemon-reload
   systemctl enable xray >/dev/null 2>&1 || true
   start_xray
+  enable_bbr
 
   print_nodes "$PORT" "$UUID" "$SNI" "$FP" "$PUB" "$sid"
 }
