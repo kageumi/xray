@@ -5,7 +5,8 @@ DIR="/root/xray"
 BIN="${DIR}/xray"
 CFG="${DIR}/config.json"
 INFO="${DIR}/info.txt"
-SVC="/etc/systemd/system/xray.service"
+SVC="${DIR}/xray.service"
+SVC_LINK="/etc/systemd/system/xray.service"
 TMP_DIR=""
 trap '[[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"' EXIT
 
@@ -127,7 +128,7 @@ do_uninstall() {
     systemctl is-active --quiet xray 2>/dev/null && systemctl stop xray || true
     systemctl is-enabled --quiet xray 2>/dev/null && systemctl disable xray || true
   fi
-  rm -f "$SVC" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
+  rm -f "$SVC_LINK" && (command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true)
   rm -rf "$DIR"
   log "已卸载"
 }
@@ -138,6 +139,7 @@ do_upgrade() {
   install_deps
   mkdir -p "$DIR" && chmod 700 "$DIR"
   TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
+  export TMPDIR="$TMP_DIR"
   download_xray "$TMP_DIR"
   log "校验现有配置"
   XRAY_LOCATION_ASSET="${TMP_DIR}/bin" "${TMP_DIR}/bin/xray" run -test -config "$CFG" || die "新版本与现有配置不兼容，已取消升级"
@@ -153,6 +155,7 @@ do_install() {
   local sid ip host uri
   mkdir -p "$DIR" && chmod 700 "$DIR"
   TMP_DIR="$(mktemp -d "${DIR}/.tmp.XXXXXX")"
+  export TMPDIR="$TMP_DIR"
   download_xray "$TMP_DIR"
   place_bins "${TMP_DIR}/bin"
 
@@ -185,6 +188,8 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 [Install]
 WantedBy=multi-user.target
 EOF
+  chmod 644 "$SVC"
+  ln -sf "$SVC" "$SVC_LINK"
   systemctl daemon-reload
   systemctl enable --now xray
   sleep 1
